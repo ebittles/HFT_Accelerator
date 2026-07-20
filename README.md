@@ -15,7 +15,7 @@ This project implements:
 
 ## Roadmap
 - [ ] Python reference model
-  - [ ] ITCH message parser
+  - [x] ITCH message parser
   - [ ] Order book (linear + price-ladder)
   - [ ] Covariance estimator
   - [ ] QR solver + portfolio weight computation
