@@ -3,6 +3,7 @@ module parser (
     input logic rst,
 
     input logic[7:0] byte_in,
+    input logic byte_valid,
 
     output logic msg_complete,
     
@@ -31,6 +32,7 @@ module parser (
     localparam int MAX_FRAME_SIZE = 36; // add order currently
 
     logic[7:0] frame[MAX_FRAME_SIZE];
+    logic[7:0] frame_index;
 
 
     always_ff @(posedge clk) begin
@@ -46,16 +48,32 @@ module parser (
             stock <= '0;
             price <= '0;
             canceled_shares <= '0;
+            frame <= '0;
         end else begin
             msg_complete <= 0;
 
             case (state)
                 IDLE: begin
-
+                    if (byte_valid) begin
+                        if (byte_in == "A") begin
+                            state <= COLLECT;
+                            frame[0] <= byte_in;
+                            frame_index <= frame_index + 1;
+                        end
+                    end 
                 end
 
                 COLLECT: begin
-
+                    if (byte_valid) begin
+                        if (frame_index < MAX_FRAME_SIZE) begin
+                            frame[frame_index] <= byte_in;
+                            frame_index <= frame_index + 1;
+                        end
+                        else begin
+                            msg_complete <= 1;
+                            state <= IDLE;
+                        end
+                    end
                 end
             endcase
         end
