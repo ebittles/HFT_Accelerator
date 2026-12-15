@@ -1,0 +1,32 @@
+class base_test extends uvm_test;
+
+`uvm_component_utils(base_test);
+
+parser_env env;
+
+function new(string name, uvm_component parent);
+    super.new(name, parent);
+endfunction : new
+
+virtual function void build_phase(uvm_phase phase);
+    super.build_phase(phase);
+
+    uvm_config_int::set(this, "*", "recording_detail", UVM_FULL);
+
+    env = parser_env::type_id::create("env", this);
+endfunction : build_phase
+
+virtual task run_phase(uvm_phase phase);
+    uvm_objection obj = phase.get_objection();
+    obj.set_drain_time(this, 2000ns);
+endtask : run_phase
+
+virtual function void start_of_simulation_phase(uvm_phase phase);
+    `uvm_info(get_type_name(), {"Start of simulation for ", get_full_name()}, UVM_HIGH);
+endfunction : start_of_simulation_phase
+
+virtual function void check_phase(uvm_phase phase);
+    check_config_usage();
+endfunction : check_phase
+
+endclass : base_test
