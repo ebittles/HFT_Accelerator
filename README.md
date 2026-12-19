@@ -53,8 +53,8 @@ None of that touches the order book itself, which is still unimplemented in RTL.
   - [ ] Fixed-point emulation of the above
   - [ ] End-to-end pipeline integration
 - [ ] SystemVerilog RTL implementation
-  - [ ] Parser
-  - [ ] Order book
+  - [x] Parser
+  - [x] Order book
   - [ ] Trading logic (covariance update, CORDIC-based QR, linear solve)
   - [ ] Full integration
 - [ ] UVM testbench
