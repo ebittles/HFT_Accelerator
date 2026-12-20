@@ -1,5 +1,6 @@
 module tree_node #(
-    parameter IDX_W = 9
+    parameter IDX_W = 9,
+    parameter PREFER_HIGH = 1
 )(
     input logic l_valid,
     input logic r_valid,
@@ -10,6 +11,6 @@ module tree_node #(
 );
 
     assign out_valid = l_valid | r_valid;
-    assign out_idx = r_valid ? r_idx : l_idx;
+    assign out_idx = PREFER_HIGH ? (r_valid ? r_idx : l_idx) : (l_valid ? l_idx : r_idx);
 
 endmodule

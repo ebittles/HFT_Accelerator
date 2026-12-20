@@ -1,4 +1,4 @@
-module bid_ladder #(
+module price_ladder #(
     parameter SIZE = 512,
     parameter IDX_W = 9,
     parameter QTY_W = 32

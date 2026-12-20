@@ -1,5 +1,6 @@
 module reduction_tree #(
-    parameter IDX_W = 9
+    parameter IDX_W = 9,
+    parameter PREFER_HIGH = 1
     // parameter PIPE_EVERY = 1
 ) (
     input logic clk,
@@ -23,7 +24,7 @@ module reduction_tree #(
         if (rst) begin
             leaf_valid <= '0;
         end else if (update_tree) begin
-            leaf_valid[upd_valid_i] <= upd_valid_i;
+            leaf_valid[upd_idx_i] <= upd_valid_i;
         end
     end
 
@@ -33,7 +34,10 @@ module reduction_tree #(
             localparam int NODES = 1 << i;
             for (j=0; j<NODES; j++) begin : tree_node_lvl
                 localparam int T_IDX = NODES + j;
-                tree_node #(.IDX_W(IDX_W)) u_node (
+                tree_node #(
+                    .IDX_W(IDX_W),
+                    .PREFER_HIGH(PREFER_HIGH)
+                    ) u_node (
                     .l_valid(node_valid[2*T_IDX]),
                     .r_valid(node_valid[2*T_IDX+1]),
                     .l_idx(node_idx[2*T_IDX]),

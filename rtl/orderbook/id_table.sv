@@ -8,8 +8,8 @@ module id_table #(
     input logic clk,
     input logic rst,
 
-    input logic [ID_W-1:0] id_i, // one input so cant read and write in the same cycle 
-    input logic [IDX_W-1:0] idx_i,
+    input logic [ID_W-1:0] id_i, // one input so cant read and write in the same cycle for now
+    input logic [IDX_W-1:0] idx_i, // move ts
 
     input logic rd_en,
     output logic valid_o,
@@ -20,7 +20,7 @@ module id_table #(
     input logic w_en,
     input logic [QTY_W-1:0] qty_i,
     input logic b_s_i,
-    output logic update_tree
+    input logic delete_i
 );
 
     typedef struct packed {
@@ -43,23 +43,19 @@ module id_table #(
             valid_o <= 'b0;
             qty_o <= 'b0;
             idx_o <= 'b0;
-            update_tree <= 'b0;
+            b_s_o <= 'b0;
         end else begin
             if (rd_en) begin
-                {valid_o, b_s_o, idx_o, qty_o} <= order_table[idx_i];
-            end else if (w_en) begin
-                order_table[idx_i] <= '{
-                    valid: 1'b1,
-                    b_s: b_s_i,
-                    idx: idx_i,
-                    qty: qty_i
-                };
-                if (order_table[idx_i].valid == '0) begin
-                    update_tree <= 1'b1;
-                end else if (order_table[idx_i].qty + qty_i == '0) begin
-                    update_tree <= 1'b1;
-                end else begin
-                    update_tree <= '0;
+                {valid_o, b_s_o, idx_o, qty_o} <= order_table[id_i[ADDR_W-1:0]];
+            end else begin
+                valid_o <= 'b0;
+                if (w_en) begin
+                    order_table[id_i[ADDR_W-1:0]] <= '{
+                        valid: delete_i ? '0 : 1'b1,
+                        b_s: b_s_i,
+                        idx: idx_i,
+                        qty: qty_i
+                    };
                 end
             end
         end
