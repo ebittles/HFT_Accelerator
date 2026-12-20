@@ -16,7 +16,7 @@ module parser (
     output logic buy_sell,
     output logic[31:0] shares,
     output logic[63:0] stock,
-    output logic[31:0] price,
+    output logic[31:0] price
 );
 
     localparam MAX_ORDER_SIZE = 35;

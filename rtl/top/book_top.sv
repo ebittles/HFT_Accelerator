@@ -1,7 +1,8 @@
 module book_top #(
     parameter int ID_W = 64, ADDR_W = 12, IDX_W = 9, QTY_W = 32, PRICE_W = 32,
     parameter int MIN_PRICE = 1400000, MAX_PRICE = 1450000, TICK_S = 100,
-    parameter logic [15:0] TARGET_LOCATE = 16'd1
+    parameter logic [15:0] TARGET_LOCATE = 16'd1,
+    parameter int MAX_SWEEP = 5
 )(
     input logic clk,
     input logic rst,
@@ -15,19 +16,57 @@ module book_top #(
     input logic [PRICE_W-1:0] price,
 
     output logic best_bid_valid, best_ask_valid,
-    output logic [PRICE_W-1:0] best_bid_price, best_ask_price
+    output logic [PRICE_W-1:0] best_bid_price, best_ask_price,
     // output logic bbo_update ?
-);
 
-    reg [7:0] msg_type_r;
+    // order entry: IOC limit order (1 = buy), matched against the opposite side
+    input logic oe_valid,
+    input logic oe_buy_sell,
+    input logic [QTY_W-1:0] oe_qty,
+    input logic [PRICE_W-1:0] oe_limit,
+    output logic oe_rdy,
+    output logic fill_valid,
+    output logic [PRICE_W-1:0] fill_price,
+    output logic [QTY_W-1:0] fill_qty,
+    output logic match_done,
+    output logic [QTY_W-1:0] match_unfilled
+);
+    // curent regs
+    logic [7:0] msg_type_r;
     reg [15:0] stock_locate_r;
-    reg [ID_W-1:0] order_ref_num_r;
-    reg buy_sell_r;
-    reg [QTY_W-1:0] shares_r;
-    reg [PRICE_W-1:0] price_r;
-    reg [IDX_W-1:0] idx_r;
-    reg [QTY_W-1:0] order_qty_r;
-    reg [QTY_W-1:0] removed_r;
+    logic [ID_W-1:0] order_ref_num_r;
+    logic buy_sell_r;
+    logic [QTY_W-1:0] shares_r;
+    logic [PRICE_W-1:0] price_r;
+    logic [IDX_W-1:0] idx_r;
+    logic [QTY_W-1:0] order_qty_r;
+    logic [QTY_W-1:0] removed_r;
+
+    // pending regs 
+    logic itch_pend;
+    logic [7:0] p_type;
+    logic [15:0] p_stock;
+    logic [ID_W-1:0] p_ref;
+    logic p_bs;
+    logic [QTY_W-1:0] p_shares;
+    logic [PRICE_W-1:0] p_price;
+    logic [IDX_W-1:0] p_idx;
+    logic p_idx_in_rg;
+    logic itch_overflow;
+
+    // order-entry regs: oe_pend stays high from accept until match_done,
+    // oe_qty_r counts down as fills happen (it is the remaining qty)
+    logic oe_pend;
+    logic oe_bs_r;
+    logic [QTY_W-1:0] oe_qty_r;
+    logic [PRICE_W-1:0] oe_limit_r;
+    logic [7:0] levels_r;            // levels swept so far for this order
+
+    // matching datapath (combinational)
+    logic m_cross;                   // opposite side's best price crosses the limit
+    logic m_go;                      // keep sweeping
+    logic [QTY_W-1:0] m_lvl;         // qty at the level being matched (ladder read data)
+    logic [QTY_W-1:0] m_fill;        // min(remaining, level)
 
     logic best_bid_v_r;
     logic best_ask_v_r;
@@ -39,8 +78,6 @@ module book_top #(
     assign best_bid_price = MIN_PRICE + best_bid_idx_r*TICK_S;
     assign best_ask_price = MIN_PRICE + best_ask_idx_r*TICK_S;
 
-    logic [IDX_W-1:0] idx;
-    logic idx_in_rg;
 
     price_to_idx #(
         .PRICE_W (PRICE_W),
@@ -49,9 +86,9 @@ module book_top #(
         .MAX_PRICE(MAX_PRICE),
         .TICK_S (TICK_S)
     ) pti (
-        .price_i(price),
-        .idx_o(idx),
-        .idx_in_range(idx_in_rg)
+        .price_i(p_price),
+        .idx_o(p_idx),
+        .idx_in_range(p_idx_in_rg)
     );
 
     logic id_table_rd_en;
@@ -160,14 +197,69 @@ module book_top #(
         .best_idx_o(best_ask_idx_r)
     );
 
-    typedef enum logic[1:0] {IDLE, LOOKUP, READ_BOOK, WRITE_BOOK} state_t;
+    typedef enum logic[2:0] {IDLE, LOOKUP, READ_BOOK, WRITE_BOOK, M_CHECK, M_READ, M_WRITE} state_t;
     state_t state;
 
-    assign id_table_id_i = (state == IDLE) ? order_ref_num : order_ref_num_r;
+    // ---------------- matching datapath ----------------
+    // buy  order: cross while best ask <= limit
+    // sell order: cross while best bid >= limit
+    assign m_cross = oe_bs_r ? (best_ask_valid && best_ask_price <= oe_limit_r)
+                             : (best_bid_valid && best_bid_price >= oe_limit_r);
+    assign m_go = m_cross && (oe_qty_r != 0) && (levels_r < MAX_SWEEP);
+
+    assign m_lvl = oe_bs_r ? ask_lad_qty_rd_o : bid_lad_qty_rd_o;
+    assign m_fill = (oe_qty_r < m_lvl) ? oe_qty_r : m_lvl;
+
+    assign oe_rdy = !oe_pend;
+    assign fill_valid = (state == M_WRITE);
+    assign fill_price = PRICE_W'(MIN_PRICE + idx_r*TICK_S);
+    assign fill_qty = m_fill;
+    assign match_done = (state == M_CHECK) && !m_go;
+    assign match_unfilled = oe_qty_r;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            oe_pend <= 1'b0;
+            oe_bs_r <= 1'b0;
+            oe_qty_r <= '0;
+            oe_limit_r <= '0;
+        end else begin
+            if (oe_valid && oe_rdy) begin
+                oe_pend <= 1'b1;
+                oe_bs_r <= oe_buy_sell;
+                oe_qty_r <= oe_qty;
+                oe_limit_r <= oe_limit;
+            end else if (match_done) begin
+                oe_pend <= 1'b0;
+            end else if (state == M_WRITE) begin
+                oe_qty_r <= oe_qty_r - m_fill;
+            end
+        end
+    end
+
+    assign id_table_id_i = (state == IDLE) ? p_ref : order_ref_num_r;
 
     logic is_removal;
-    assign is_removal = msg_valid && (stock_locate == TARGET_LOCATE) &&
-                        (msg_type == "E" || msg_type == "X" || msg_type == "D");
+    assign is_removal = itch_pend && (p_type == "E" || p_type == "X" || p_type == "D");
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            itch_pend <= '0; 
+            itch_overflow <= '0;
+        end 
+        else begin
+            if (msg_valid && stock_locate == TARGET_LOCATE) begin
+                itch_pend <= 1'b1;
+                p_type <= msg_type;
+                p_stock <= stock_locate;
+                p_ref <= order_ref_num;
+                p_bs <= buy_sell;
+                p_shares <= shares;
+                p_price <= price;
+                if (itch_pend) itch_overflow <= 1'b1;
+            end else if (state == IDLE && itch_pend) itch_pend <= '0;
+        end
+    end
 
     always_ff @(posedge clk) begin
         if (rst) begin
@@ -182,24 +274,44 @@ module book_top #(
             idx_r <= '0;
             order_qty_r <= '0;
             removed_r <= '0;
+            levels_r <= '0;
         end else begin
             case (state)
                 IDLE: begin
-                    if (msg_valid && stock_locate == TARGET_LOCATE) begin
-                        msg_type_r <= msg_type;
-                        stock_locate_r <= stock_locate;
-                        order_ref_num_r <= order_ref_num;
-                        if (msg_type == "A" && idx_in_rg) begin
-                            buy_sell_r <= buy_sell;
-                            shares_r <= shares;
-                            price_r <= price;
-                            idx_r <= idx;
+                    if (itch_pend) begin
+                        msg_type_r <= p_type;
+                        stock_locate_r <= p_stock;
+                        order_ref_num_r <= p_ref;
+                        if (p_type == "A" && p_idx_in_rg) begin
+                            buy_sell_r <= p_bs;
+                            shares_r <= p_shares;
+                            price_r <= p_price;
+                            idx_r <= p_idx;
                             state <= READ_BOOK;
                         end else if (is_removal) begin
-                            shares_r <= shares;
+                            shares_r <= p_shares;
                             state <= LOOKUP;
                         end
+                    end else if (oe_pend) begin    // feed has priority over order entry
+                        levels_r <= '0;
+                        state <= M_CHECK;
                     end else state <= IDLE;
+                end
+                M_CHECK: begin
+                    if (m_go) begin
+                        // match against the opposite side's best level
+                        idx_r <= oe_bs_r ? best_ask_idx_r : best_bid_idx_r;
+                        state <= M_READ;
+                    end else begin
+                        state <= IDLE;             // match_done pulses this cycle
+                    end
+                end
+                M_READ: begin
+                    state <= M_WRITE;
+                end
+                M_WRITE: begin
+                    levels_r <= levels_r + 1'b1;
+                    state <= M_CHECK;              // tree updated this edge -> new best next cycle
                 end
                 LOOKUP: begin
                     if (!id_table_valid_o) begin
@@ -293,7 +405,30 @@ module book_top #(
                     end
                 end
             end
-            default: state <= IDLE;
+            M_READ: begin
+                // opposite side of the incoming order
+                if (oe_bs_r) ask_lad_rd_en = 1'b1;
+                else bid_lad_rd_en = 1'b1;
+            end
+            M_WRITE: begin
+                // level -= fill; clear the tree leaf if the level is used up
+                if (oe_bs_r) begin
+                    ask_lad_w_en = 1'b1;
+                    ask_lad_qty_w_i = m_lvl - m_fill;
+                    if (m_lvl == m_fill) begin
+                        at_update = 1'b1;
+                        at_upd_valid_i = 1'b0;
+                    end
+                end else begin
+                    bid_lad_w_en = 1'b1;
+                    bid_lad_qty_w_i = m_lvl - m_fill;
+                    if (m_lvl == m_fill) begin
+                        bt_update = 1'b1;
+                        bt_upd_valid_i = 1'b0;
+                    end
+                end
+            end
+            default: ;
         endcase
     end
 
