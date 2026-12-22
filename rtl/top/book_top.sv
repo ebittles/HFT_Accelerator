@@ -17,9 +17,8 @@ module book_top #(
 
     output logic best_bid_valid, best_ask_valid,
     output logic [PRICE_W-1:0] best_bid_price, best_ask_price,
-    // output logic bbo_update ?
 
-    // order entry: IOC limit order (1 = buy), matched against the opposite side
+    // order entry: IOC limit order 
     input logic oe_valid,
     input logic oe_buy_sell,
     input logic [QTY_W-1:0] oe_qty,
@@ -54,19 +53,24 @@ module book_top #(
     logic p_idx_in_rg;
     logic itch_overflow;
 
-    // order-entry regs: oe_pend stays high from accept until match_done,
-    // oe_qty_r counts down as fills happen (it is the remaining qty)
+    // order regs
     logic oe_pend;
     logic oe_bs_r;
     logic [QTY_W-1:0] oe_qty_r;
-    logic [PRICE_W-1:0] oe_limit_r;
-    logic [7:0] levels_r;            // levels swept so far for this order
+    logic [IDX_W-1:0] oe_limit_idx_r;
+    logic oe_never_r;          
+    logic [IDX_W-1:0] oe_lm_idx;
+    logic oe_below;
+    logic oe_above;
 
-    // matching datapath (combinational)
-    logic m_cross;                   // opposite side's best price crosses the limit
-    logic m_go;                      // keep sweeping
-    logic [QTY_W-1:0] m_lvl;         // qty at the level being matched (ladder read data)
-    logic [QTY_W-1:0] m_fill;        // min(remaining, level)
+    localparam logic [IDX_W-1:0] LAST_IDX = IDX_W'((MAX_PRICE - MIN_PRICE) / TICK_S);
+    logic [7:0] levels_r;        
+
+    // matching conditions
+    logic m_cross;                  
+    logic m_go;                     
+    logic [QTY_W-1:0] m_lvl;       
+    logic [QTY_W-1:0] m_fill;     
 
     logic best_bid_v_r;
     logic best_ask_v_r;
@@ -88,7 +92,23 @@ module book_top #(
     ) pti (
         .price_i(p_price),
         .idx_o(p_idx),
+        .below_order(),
+        .above_order(),
         .idx_in_range(p_idx_in_rg)
+    );
+
+    price_to_idx #(
+        .PRICE_W (PRICE_W),
+        .IDX_W (IDX_W),
+        .MIN_PRICE(MIN_PRICE),
+        .MAX_PRICE(MAX_PRICE),
+        .TICK_S (TICK_S)
+    ) pti_oe (
+        .price_i(oe_limit),
+        .idx_o(oe_lm_idx),
+        .below_order(oe_below),
+        .above_order(oe_above),
+        .idx_in_range()
     );
 
     logic id_table_rd_en;
@@ -200,11 +220,10 @@ module book_top #(
     typedef enum logic[2:0] {IDLE, LOOKUP, READ_BOOK, WRITE_BOOK, M_CHECK, M_READ, M_WRITE} state_t;
     state_t state;
 
-    // ---------------- matching datapath ----------------
-    // buy  order: cross while best ask <= limit
-    // sell order: cross while best bid >= limit
-    assign m_cross = oe_bs_r ? (best_ask_valid && best_ask_price <= oe_limit_r)
-                             : (best_bid_valid && best_bid_price >= oe_limit_r);
+
+    assign m_cross = !oe_never_r &&
+                     (oe_bs_r ? (best_ask_v_r && best_ask_idx_r <= oe_limit_idx_r)
+                              : (best_bid_v_r && best_bid_idx_r >= oe_limit_idx_r));
     assign m_go = m_cross && (oe_qty_r != 0) && (levels_r < MAX_SWEEP);
 
     assign m_lvl = oe_bs_r ? ask_lad_qty_rd_o : bid_lad_qty_rd_o;
@@ -222,13 +241,19 @@ module book_top #(
             oe_pend <= 1'b0;
             oe_bs_r <= 1'b0;
             oe_qty_r <= '0;
-            oe_limit_r <= '0;
+            oe_limit_idx_r <= '0;
+            oe_never_r <= 1'b0;
         end else begin
             if (oe_valid && oe_rdy) begin
                 oe_pend <= 1'b1;
                 oe_bs_r <= oe_buy_sell;
                 oe_qty_r <= oe_qty;
-                oe_limit_r <= oe_limit;
+                // limit outside the window:
+                //   buy  above MAX -> every ask reachable (LAST_IDX)   buy  below MIN -> never
+                //   sell below MIN -> every bid reachable (0)          sell above MAX -> never
+                oe_limit_idx_r <= oe_above ? LAST_IDX :
+                                  oe_below ? '0       : oe_lm_idx;
+                oe_never_r <= oe_buy_sell ? oe_below : oe_above;
             end else if (match_done) begin
                 oe_pend <= 1'b0;
             end else if (state == M_WRITE) begin
@@ -292,18 +317,17 @@ module book_top #(
                             shares_r <= p_shares;
                             state <= LOOKUP;
                         end
-                    end else if (oe_pend) begin    // feed has priority over order entry
+                    end else if (oe_pend) begin    
                         levels_r <= '0;
                         state <= M_CHECK;
                     end else state <= IDLE;
                 end
                 M_CHECK: begin
                     if (m_go) begin
-                        // match against the opposite side's best level
                         idx_r <= oe_bs_r ? best_ask_idx_r : best_bid_idx_r;
                         state <= M_READ;
                     end else begin
-                        state <= IDLE;             // match_done pulses this cycle
+                        state <= IDLE;            
                     end
                 end
                 M_READ: begin
@@ -311,7 +335,7 @@ module book_top #(
                 end
                 M_WRITE: begin
                     levels_r <= levels_r + 1'b1;
-                    state <= M_CHECK;              // tree updated this edge -> new best next cycle
+                    state <= M_CHECK;             
                 end
                 LOOKUP: begin
                     if (!id_table_valid_o) begin
@@ -406,12 +430,10 @@ module book_top #(
                 end
             end
             M_READ: begin
-                // opposite side of the incoming order
                 if (oe_bs_r) ask_lad_rd_en = 1'b1;
                 else bid_lad_rd_en = 1'b1;
             end
             M_WRITE: begin
-                // level -= fill; clear the tree leaf if the level is used up
                 if (oe_bs_r) begin
                     ask_lad_w_en = 1'b1;
                     ask_lad_qty_w_i = m_lvl - m_fill;

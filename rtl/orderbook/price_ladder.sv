@@ -17,11 +17,13 @@ module price_ladder #(
 
     logic [QTY_W-1:0] ladder [SIZE];
 
+    // synthesis translate_off
     initial begin
         for (int i = 0; i < SIZE; i++) begin
             ladder[i] = '0;
         end
     end
+    // synthesis translate_on
 
     always_ff @(posedge clk) begin
         if (rd_en) rd_qty <= ladder[rd_idx];
